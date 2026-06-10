@@ -1,0 +1,1061 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Star Wars: Persecución en el Espacio</title>
+    <script src="https://cdn.jsdelivr.net/npm/phaser@3.60.0/dist/phaser.min.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            background: #000;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+            font-family: 'Courier New', monospace;
+        }
+        canvas { box-shadow: 0 0 40px rgba(255,200,0,0.3), 0 0 80px rgba(0,100,255,0.1); }
+    </style>
+</head>
+<body>
+<script>
+// ============================================================
+//  STAR WARS: PERSECUCIÓN EN EL ESPACIO  — v2.2 CORREGIDO
+//  Fix: Congelamiento al recibir daño + Estrella de la Muerte
+// ============================================================
+
+// ─── SISTEMA DE AUDIO CORREGIDO ───────────────────────────────
+const SFX = {
+    _sounds: {},
+    _scene: null,
+    _ctx: null,
+    _gain: null,
+    _musicPlaying: false,
+    _musicTimeout: null,
+    _audioEnabled: true,
+
+    initCtx() {
+        if (this._ctx) return;
+        try {
+            this._ctx = new (window.AudioContext || window.webkitAudioContext)();
+            this._gain = this._ctx.createGain();
+            this._gain.gain.value = 0.28;
+            this._gain.connect(this._ctx.destination);
+        } catch(e) { this._audioEnabled = false; }
+    },
+
+    resume() {
+        if (!this._audioEnabled) return;
+        this.initCtx();
+        if (this._ctx && this._ctx.state === 'suspended') this._ctx.resume();
+    },
+
+    setScene(scene) {
+        this._scene = scene;
+        this._sounds = {};
+        const keys = ['sfx_laser','sfx_explosion','sfx_impact','sfx_victory','music'];
+        keys.forEach(k => {
+            if (scene.cache.audio.exists(k)) {
+                try {
+                    this._sounds[k] = scene.sound.add(k, { volume: k==='music' ? 0.4 : 0.7 });
+                } catch(e) { console.log(`Error loading ${k}:`, e); }
+            }
+        });
+    },
+
+    _play(key) {
+        if (this._sounds[key] && this._sounds[key].isPlaying !== undefined) {
+            try {
+                this._sounds[key].play();
+                return true;
+            } catch(e) { return false; }
+        }
+        return false;
+    },
+
+    laser() {
+        if (this._play('sfx_laser')) return;
+        if (!this._audioEnabled) return;
+        this.resume();
+        if (!this._ctx) return;
+        try {
+            const o=this._ctx.createOscillator(), g=this._ctx.createGain();
+            o.connect(g); g.connect(this._gain);
+            o.type='sawtooth';
+            o.frequency.setValueAtTime(880,this._ctx.currentTime);
+            o.frequency.exponentialRampToValueAtTime(110,this._ctx.currentTime+0.15);
+            g.gain.setValueAtTime(0.35,this._ctx.currentTime);
+            g.gain.exponentialRampToValueAtTime(0.001,this._ctx.currentTime+0.15);
+            o.start(); o.stop(this._ctx.currentTime+0.15);
+        } catch(e) {}
+    },
+
+    explosion() {
+        if (this._play('sfx_explosion')) return;
+        if (!this._audioEnabled) return;
+        this.resume();
+        if (!this._ctx) return;
+        try {
+            const n=this._ctx.sampleRate*0.5;
+            const buf=this._ctx.createBuffer(1,n,this._ctx.sampleRate);
+            const d=buf.getChannelData(0);
+            for(let i=0;i<n;i++) d[i]=(Math.random()*2-1)*Math.pow(1-i/n,2);
+            const src=this._ctx.createBufferSource(), g=this._ctx.createGain();
+            src.buffer=buf; src.connect(g); g.connect(this._gain);
+            g.gain.setValueAtTime(0.55,this._ctx.currentTime);
+            g.gain.exponentialRampToValueAtTime(0.001,this._ctx.currentTime+0.5);
+            src.start();
+        } catch(e) {}
+    },
+
+    impact() {
+        if (this._play('sfx_impact')) return;
+        if (!this._audioEnabled) return;
+        this.resume();
+        if (!this._ctx) return;
+        try {
+            const o=this._ctx.createOscillator(), g=this._ctx.createGain();
+            o.connect(g); g.connect(this._gain);
+            o.type='square';
+            o.frequency.setValueAtTime(220,this._ctx.currentTime);
+            o.frequency.exponentialRampToValueAtTime(55,this._ctx.currentTime+0.22);
+            g.gain.setValueAtTime(0.45,this._ctx.currentTime);
+            g.gain.exponentialRampToValueAtTime(0.001,this._ctx.currentTime+0.22);
+            o.start(); o.stop(this._ctx.currentTime+0.22);
+        } catch(e) {}
+    },
+
+    victory() {
+        if (this._play('sfx_victory')) return;
+        if (!this._audioEnabled) return;
+        this.resume();
+        if (!this._ctx) return;
+        try {
+            [523,659,784,1046].forEach((f,i)=>{
+                const o=this._ctx.createOscillator(), g=this._ctx.createGain();
+                o.connect(g); g.connect(this._gain);
+                o.type='square'; o.frequency.value=f;
+                const t=this._ctx.currentTime+i*0.18;
+                g.gain.setValueAtTime(0.3,t);
+                g.gain.exponentialRampToValueAtTime(0.001,t+0.32);
+                o.start(t); o.stop(t+0.32);
+            });
+        } catch(e) {}
+    },
+
+    startMusic() {
+        if (this._sounds['music']) {
+            try {
+                if (!this._sounds['music'].isPlaying) this._sounds['music'].play({ loop: true });
+            } catch(e) {}
+            return;
+        }
+        if (this._musicPlaying || !this._audioEnabled) return;
+        this._musicPlaying = true;
+        this.resume();
+        if (!this._ctx) return;
+        const melody=[
+            [196,0.4],[196,0.4],[196,0.4],[156,0.3],[233,0.1],
+            [196,0.4],[156,0.3],[233,0.1],[196,0.8],
+            [294,0.4],[294,0.4],[294,0.4],[311,0.3],[233,0.1],
+            [185,0.4],[156,0.3],[233,0.1],[196,0.8]
+        ];
+        const loop=()=>{
+            if(!this._musicPlaying || !this._ctx) return;
+            let t=this._ctx.currentTime+0.05;
+            melody.forEach(([f,dur])=>{
+                try {
+                    const o=this._ctx.createOscillator(), g=this._ctx.createGain();
+                    o.connect(g); g.connect(this._gain);
+                    o.type='square'; o.frequency.value=f;
+                    g.gain.setValueAtTime(0.07,t);
+                    g.gain.setValueAtTime(0.001,t+dur-0.02);
+                    o.start(t); o.stop(t+dur);
+                } catch(e) {}
+                t+=dur;
+            });
+            const total=melody.reduce((s,[,d])=>s+d,0);
+            this._musicTimeout=setTimeout(loop,total*1000);
+        };
+        loop();
+    },
+
+    stopMusic() {
+        this._musicPlaying=false;
+        if (this._musicTimeout) clearTimeout(this._musicTimeout);
+        if (this._sounds['music'] && this._sounds['music'].isPlaying) {
+            try { this._sounds['music'].stop(); } catch(e) {}
+        }
+    }
+};
+
+// ─── PIXEL ART HELPERS (sin cambios) ──────────────────────────
+function px(canvas, rows, palette, scale=4) {
+    const ctx=canvas.getContext('2d');
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    rows.forEach((row,y)=>{
+        [...row].forEach((code,x)=>{
+            if(code==='.'||!palette[code]) return;
+            ctx.fillStyle=palette[code];
+            ctx.fillRect(x*scale,y*scale,scale,scale);
+        });
+    });
+}
+
+function crearXWing(scale=4) {
+    const c=document.createElement('canvas');
+    c.width=16*scale; c.height=16*scale;
+    px(c,[
+        '................',
+        '................',
+        '....wwwwwwww....',
+        '...wGGGGGGGGw...',
+        '..wGGbGGGGGGGw..',
+        '.RRwGGGGGGGGGwRR.',
+        'RRRRwGGGGGGGwRRRR',
+        'RRRRwGGGGGGGwRRRR',
+        'yyyywwwwwwwwyyyy',
+        'yyyywGGGGGGwyyyy',
+        '.RRRwGGGGGGwRRR.',
+        '..RRwGGGGGGwRR..',
+        '...RwGGGGGGwR...',
+        '....wwwwwwww....',
+        '.....wwwwww.....',
+        '................',
+    ],{w:'#d0d0d0',G:'#a0a8b0',b:'#6af',R:'#c0392b',y:'#f39c12'},scale);
+    return c;
+}
+
+function crearTieFighter(scale=4) {
+    const c=document.createElement('canvas');
+    c.width=16*scale; c.height=16*scale;
+    px(c,[
+        'PP.........PP...',
+        'PPP.......PPP...',
+        'PPPP.....PPPP...',
+        'PPPP..C..PPPP...',
+        'PPPPdCCCdPPPP...',
+        'PPPPdCGCdPPPP...',
+        'PPPPdCCCdPPPP...',
+        'PPPP..C..PPPP...',
+        'PPPP.....PPPP...',
+        'PPP.......PPP...',
+        'PP.........PP...',
+        '................',
+        '................',
+        '................',
+        '................',
+        '................',
+    ],{P:'#2d3748',C:'#718096',G:'#68d391',d:'#4a5568'},scale);
+    return c;
+}
+
+function crearLaser(color) {
+    const c=document.createElement('canvas');
+    c.width=4; c.height=20;
+    const ctx=c.getContext('2d');
+    const g=ctx.createLinearGradient(0,0,0,20);
+    g.addColorStop(0,'#fff'); g.addColorStop(0.4,color); g.addColorStop(1,'rgba(0,0,0,0)');
+    ctx.fillStyle=g; ctx.fillRect(0,0,4,20);
+    return c;
+}
+
+function crearEstrellaMuerte() {
+    const R=72;
+    const c=document.createElement('canvas');
+    c.width=R*2; c.height=R*2;
+    const ctx=c.getContext('2d');
+    ctx.fillStyle='#505050';
+    ctx.beginPath(); ctx.arc(R,R,R,0,Math.PI*2); ctx.fill();
+    ctx.strokeStyle='#333'; ctx.lineWidth=4;
+    ctx.beginPath(); ctx.moveTo(0,R); ctx.lineTo(R*2,R); ctx.stroke();
+    ctx.fillStyle='#1a1a1a';
+    ctx.beginPath(); ctx.arc(R*0.42,R*0.45,R*0.18,0,Math.PI*2); ctx.fill();
+    ctx.strokeStyle='#777'; ctx.lineWidth=1.5;
+    ctx.beginPath(); ctx.arc(R*0.42,R*0.45,R*0.18,0,Math.PI*2); ctx.stroke();
+    ctx.strokeStyle='#3a3a3a'; ctx.lineWidth=2;
+    [[0.55,0.25,0.95,0.18],[0.55,0.45,0.95,0.38],[0.55,0.65,0.95,0.58]].forEach(([x1,y1,x2,y2])=>{
+        ctx.beginPath(); ctx.moveTo(R*2*x1,R*2*y1); ctx.lineTo(R*2*x2,R*2*y2); ctx.stroke();
+    });
+    return c;
+}
+
+function crearEspacio() {
+    const c=document.createElement('canvas');
+    c.width=800; c.height=600;
+    const ctx=c.getContext('2d');
+    ctx.fillStyle='#03030f'; ctx.fillRect(0,0,800,600);
+    const grad=ctx.createRadialGradient(300,200,0,300,200,300);
+    grad.addColorStop(0,'rgba(20,0,60,0.3)'); grad.addColorStop(1,'transparent');
+    ctx.fillStyle=grad; ctx.fillRect(0,0,800,600);
+    for(let i=0;i<130;i++){
+        const x=Math.random()*800,y=Math.random()*600,r=Math.random()*1.4+0.3;
+        ctx.fillStyle=`rgba(255,255,255,${Math.random()*0.8+0.2})`;
+        ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fill();
+    }
+    return c;
+}
+
+function crearAsteroide() {
+    const c=document.createElement('canvas');
+    c.width=44; c.height=44;
+    const ctx=c.getContext('2d');
+    ctx.fillStyle='#5a4d41';
+    ctx.beginPath();
+    [[22,4],[36,10],[42,22],[36,36],[22,42],[8,38],[2,24],[8,10]].forEach(([x,y],i)=>i===0?ctx.moveTo(x,y):ctx.lineTo(x,y));
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle='#3c332a';
+    [[18,18,4],[30,28,3],[14,30,2]].forEach(([x,y,r])=>{
+        ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fill();
+    });
+    return c;
+}
+
+function crearExplosionFrame(frame) {
+    const c=document.createElement('canvas');
+    c.width=56; c.height=56;
+    const ctx=c.getContext('2d');
+    const radius=(frame+1)*3.5;
+    const alpha=1-frame/8;
+    ['#ffffff','#ffff00','#ff8800','#ff3300'].forEach((col,ci)=>{
+        const rr=Math.max(0,radius*(1-ci*0.18));
+        ctx.globalAlpha=Math.max(0,alpha*(1-ci*0.2));
+        ctx.fillStyle=col;
+        ctx.beginPath(); ctx.arc(28,28,rr,0,Math.PI*2); ctx.fill();
+    });
+    ctx.globalAlpha=1;
+    return c;
+}
+
+// ─── BOOT SCENE ─────────────────────────────────────────────
+class BootScene extends Phaser.Scene {
+    constructor() { super('Boot'); }
+
+    preload() {
+        // Cargar archivos de audio (ahora sí existen)
+        this.load.audio('music', ['music.mp3', 'music.ogg']);
+        this.load.audio('sfx_laser', ['laser.mp3', 'laser.ogg']);
+        this.load.audio('sfx_explosion', ['explosion.mp3', 'explosion.ogg']);
+        this.load.audio('sfx_impact', ['impact.mp3', 'impact.ogg']);
+        this.load.audio('sfx_victory', ['victory.mp3', 'victory.ogg']);
+
+        this.load.on('loaderror', (file) => {
+            console.log(`Audio no encontrado (usando fallback): ${file.key}`);
+        });
+    }
+
+    create() {
+        this.textures.addCanvas('espacio',   crearEspacio());
+        this.textures.addCanvas('xwing',     crearXWing(4));
+        this.textures.addCanvas('xwing_p2',  crearXWing(4));
+        this.textures.addCanvas('tie',       crearTieFighter(4));
+        this.textures.addCanvas('asteroide', crearAsteroide());
+        this.textures.addCanvas('laser_p1',  crearLaser('#ff3333'));
+        this.textures.addCanvas('laser_p2',  crearLaser('#3399ff'));
+        this.textures.addCanvas('laser_tie', crearLaser('#00ff44'));
+        this.textures.addCanvas('deathstar', crearEstrellaMuerte());
+        for(let i=0;i<8;i++) this.textures.addCanvas(`exp_${i}`, crearExplosionFrame(i));
+
+        SFX.initCtx();
+        this.scene.start('Menu');
+    }
+}
+
+// ─── MENU SCENE (sin cambios) ───────────────────────────────
+class MenuScene extends Phaser.Scene {
+    constructor() { super('Menu'); }
+
+    create() {
+        SFX.resume();
+        const W=800,H=600;
+
+        this.fondo = this.add.tileSprite(W/2,H/2,W,H,'espacio');
+        this.add.image(640,170,'deathstar').setAlpha(0.15).setScale(1.8);
+
+        const TS = { fontSize:'52px', fontFamily:'"Courier New",monospace', fill:'#FFE81F', stroke:'#8B6914', strokeThickness:4 };
+        this.add.text(W/2,108,'STAR WARS',TS).setOrigin(0.5);
+        this.add.text(W/2,168,'PERSECUCIÓN EN EL ESPACIO',{...TS,fontSize:'21px',fill:'#c9a227'}).setOrigin(0.5);
+
+        const xw  = this.add.image(160,315,'xwing').setScale(2.2).setAngle(-12);
+        const tie = this.add.image(640,390,'tie').setScale(2.2).setAngle(12);
+        this.tweens.add({targets:xw,  y:'+=14',yoyo:true,repeat:-1,duration:1800,ease:'Sine.InOut'});
+        this.tweens.add({targets:tie, y:'+=11',yoyo:true,repeat:-1,duration:2200,ease:'Sine.InOut'});
+
+        this.modoActual = 1;
+        const BS  = {fontSize:'22px',fontFamily:'"Courier New",monospace',fill:'#ffffff',stroke:'#000',strokeThickness:3};
+        const BSH = {...BS,fill:'#FFE81F'};
+
+        this.btn1p = this.add.text(W/2,288,'▶  1 JUGADOR  ◀',BS).setOrigin(0.5).setInteractive({useHandCursor:true});
+        this.btn2p = this.add.text(W/2,340,'   2 JUGADORES   ',BS).setOrigin(0.5).setInteractive({useHandCursor:true});
+
+        const btnStart = this.add.text(W/2,425,'[ PRESIONA ENTER O ESPACIO ]',{...BS,fontSize:'18px',fill:'#aaddff'}).setOrigin(0.5);
+        this.tweens.add({targets:btnStart,alpha:0.3,yoyo:true,repeat:-1,duration:620});
+
+        this.add.text(W/2,485,'1P: Flechas mover · Z disparar',{fontSize:'14px',fontFamily:'"Courier New",monospace',fill:'#778899'}).setOrigin(0.5);
+        this.add.text(W/2,505,'2P: WASD mover · F disparar',{fontSize:'14px',fontFamily:'"Courier New",monospace',fill:'#778899'}).setOrigin(0.5);
+        this.add.text(W/2,562,'v2.2 — Corregido',{fontSize:'12px',fontFamily:'"Courier New",monospace',fill:'#334455'}).setOrigin(0.5);
+
+        const sel=(m)=>{
+            this.modoActual=m;
+            this.btn1p.setStyle(m===1?BSH:BS);
+            this.btn2p.setStyle(m===2?BSH:BS);
+        };
+        sel(1);
+
+        this.btn1p.on('pointerdown',()=>sel(1));
+        this.btn2p.on('pointerdown',()=>sel(2));
+
+        const iniciar=()=>{
+            SFX.resume();
+            this.scene.start('Game',{modos:this.modoActual});
+        };
+
+        this.btn1p.on('pointerup',()=>{ if(this.modoActual===1) iniciar(); else sel(1); });
+        this.btn2p.on('pointerup',()=>{ if(this.modoActual===2) iniciar(); else sel(2); });
+
+        this.input.keyboard.on('keydown-ENTER', iniciar);
+        this.input.keyboard.on('keydown-SPACE', iniciar);
+    }
+
+    update() { this.fondo.tilePositionY -= 1.2; }
+}
+
+// ─── GAME SCENE CORREGIDA ────────────────────────────────────
+class GameScene extends Phaser.Scene {
+    constructor() { super('Game'); }
+
+    init(data) {
+        this.numJugadores   = data.modos || 1;
+        this.estadoP1 = { vida:3, maxVida:3, muerto:false, invulnerable:false };
+        this.estadoP2 = { vida:3, maxVida:3, muerto:false, invulnerable:false };
+        this.puntuacion          = 0;
+        this.juegoTerminado      = false;
+        this.estrellaMuerteActiva= false;
+        this.faseEstrella        = false;
+        this.distanciaDeathStar  = 3000;
+        this.cooldownP1          = 0;
+        this.cooldownP2          = 0;
+        this.vidaEstrella        = 0;
+        this._finLlamado         = false;
+        this.estrellaDestruida   = false; // NUEVO: evitar múltiples destrucciones
+    }
+
+    create() {
+        const W=800,H=600;
+        this.W=W; this.H=H;
+
+        SFX.setScene(this);
+        SFX.startMusic();
+
+        this.fondo = this.add.tileSprite(W/2,H/2,W,H,'espacio');
+        this.deathStar = this.add.image(W/2,-200,'deathstar').setDepth(2).setAlpha(0);
+
+        this.asteroides = this.physics.add.group();
+        this.lasersP1   = this.physics.add.group();
+        this.lasersP2   = this.physics.add.group();
+        this.lasersTie  = this.physics.add.group();
+
+        const xP1 = this.numJugadores===1 ? W/2 : W/3;
+        this.sprP1 = this.physics.add.sprite(xP1, H-110, 'xwing');
+        this.sprP1.setCollideWorldBounds(true).setDepth(6).setBodySize(38,38);
+
+        this.sprP2 = null;
+        if (this.numJugadores===2) {
+            this.sprP2 = this.physics.add.sprite(W*2/3, H-110, 'xwing_p2');
+            this.sprP2.setCollideWorldBounds(true).setDepth(6).setBodySize(38,38).setTint(0x4499ff);
+        }
+
+        this.tie = this.physics.add.sprite(W/2, 80, 'tie');
+        this.tie.setDepth(6).setBodySize(38,28).setCollideWorldBounds(true);
+        this.tieVidas = this.numJugadores===2 ? 5 : 999;
+
+        this.cursores = this.input.keyboard.createCursorKeys();
+        this.teclaZ   = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.Z);
+        this.teclasP2 = this.input.keyboard.addKeys({up:'W',down:'S',left:'A',right:'D',fire:'F'});
+
+        this.timerAst = this.time.addEvent({delay:900, callback:this._spawnAst, callbackScope:this, loop:true});
+        this.timerTie = this.time.addEvent({delay:2200,callback:this._tieShoot, callbackScope:this, loop:true});
+
+        this._setupCollisions();
+        this._crearUI();
+    }
+
+    _crearUI() {
+        const W=this.W;
+        const TS={fontSize:'15px',fontFamily:'"Courier New",monospace',fill:'#fff'};
+
+        this.add.text(14,12,'♥ P1:',{...TS,fill:'#ff7777'}).setDepth(10);
+        this.gfxVidaP1 = this.add.graphics().setDepth(10);
+        this._drawHPBar(this.gfxVidaP1, this.estadoP1.vida, this.estadoP1.maxVida, 65, 12);
+
+        if (this.numJugadores===2) {
+            this.add.text(14,34,'♥ P2:',{...TS,fill:'#77aaff'}).setDepth(10);
+            this.gfxVidaP2 = this.add.graphics().setDepth(10);
+            this._drawHPBar(this.gfxVidaP2, this.estadoP2.vida, this.estadoP2.maxVida, 65, 34);
+        }
+
+        this.txtDist = this.add.text(W/2,12,'DIST: 0m',{...TS,fontSize:'17px',fill:'#FFE81F'}).setOrigin(0.5,0).setDepth(10);
+        this.txtMeta = this.add.text(W-14,12,`META: ${this.distanciaDeathStar}m`,{...TS,fill:'#aaddff'}).setOrigin(1,0).setDepth(10);
+
+        if (this.numJugadores===2) {
+            this.add.text(W-14,34,'TIE:',{...TS,fill:'#68d391'}).setOrigin(1,0).setDepth(10);
+            this.txtTieHP = this.add.text(W-54,34,'●●●●●',{...TS,fontSize:'13px',fill:'#68d391'}).setOrigin(1,0).setDepth(10);
+        }
+
+        this.txtGrande = this.add.text(W/2,300,'',{
+            fontSize:'34px',fontFamily:'"Courier New",monospace',
+            fill:'#FFE81F',stroke:'#000',strokeThickness:4,align:'center'
+        }).setOrigin(0.5).setDepth(20).setVisible(false);
+
+        this.txtInvul = this.add.text(W/2,555,'',{fontSize:'13px',fontFamily:'"Courier New",monospace',fill:'#f90'}).setOrigin(0.5).setDepth(10);
+    }
+
+    _drawHPBar(gfx, vida, maxVida, x, y) {
+        gfx.clear();
+        const W=148,H=13;
+        gfx.fillStyle(0x222222); gfx.fillRect(x,y,W,H);
+        const pct=vida/maxVida;
+        const col=pct>0.5?0x2ecc71:pct>0.25?0xf39c12:0xe74c3c;
+        gfx.fillStyle(col); gfx.fillRect(x+1,y+1,Math.max(0,(W-2)*pct),H-2);
+        gfx.lineStyle(1,0x555555); gfx.strokeRect(x,y,W,H);
+        for(let i=1;i<maxVida;i++){
+            gfx.lineStyle(1,0x000000);
+            gfx.lineBetween(x+(W/maxVida)*i,y,x+(W/maxVida)*i,y+H);
+        }
+    }
+
+    _setupCollisions() {
+        // P1 vs asteroides
+        this.physics.add.overlap(this.sprP1, this.asteroides, (spr, ast) => {
+            if(this.estadoP1.invulnerable||this.estadoP1.muerto||this.juegoTerminado) return;
+            ast.destroy();
+            this._dañarJugador(this.estadoP1, this.sprP1);
+        });
+
+        // P2 vs asteroides
+        if (this.sprP2) {
+            this.physics.add.overlap(this.sprP2, this.asteroides, (spr, ast) => {
+                if(this.estadoP2.invulnerable||this.estadoP2.muerto||this.juegoTerminado) return;
+                ast.destroy();
+                this._dañarJugador(this.estadoP2, this.sprP2);
+            });
+        }
+
+        // Laser P1 vs asteroides
+        this.physics.add.overlap(this.lasersP1, this.asteroides, (laser, ast) => {
+            if(!laser.active||!ast.active||this.juegoTerminado) return;
+            laser.destroy(); ast.destroy();
+            this.puntuacion+=50;
+            this._explotar(ast.x,ast.y);
+            SFX.explosion();
+        });
+
+        // Laser P2 vs asteroides
+        if (this.sprP2) {
+            this.physics.add.overlap(this.lasersP2, this.asteroides, (laser, ast) => {
+                if(!laser.active||!ast.active||this.juegoTerminado) return;
+                laser.destroy(); ast.destroy();
+                this.puntuacion+=50;
+                this._explotar(ast.x,ast.y);
+                SFX.explosion();
+            });
+        }
+
+        // Lasers P1/P2 vs TIE
+        if (this.numJugadores===2) {
+            this.physics.add.overlap(this.lasersP1, this.tie, (laser, t) => {
+                if(!laser.active||!this.tie.active||this.juegoTerminado) return;
+                laser.destroy();
+                this._dañarTie();
+            });
+            this.physics.add.overlap(this.lasersP2, this.tie, (laser, t) => {
+                if(!laser.active||!this.tie.active||this.juegoTerminado) return;
+                laser.destroy();
+                this._dañarTie();
+            });
+        }
+
+        // Lasers TIE vs jugadores
+        this.physics.add.overlap(this.lasersTie, this.sprP1, (laser, spr) => {
+            if(!laser.active||this.estadoP1.invulnerable||this.estadoP1.muerto||this.juegoTerminado) return;
+            laser.destroy();
+            this._dañarJugador(this.estadoP1, this.sprP1);
+        });
+        
+        if (this.sprP2) {
+            this.physics.add.overlap(this.lasersTie, this.sprP2, (laser, spr) => {
+                if(!laser.active||this.estadoP2.invulnerable||this.estadoP2.muerto||this.juegoTerminado) return;
+                laser.destroy();
+                this._dañarJugador(this.estadoP2, this.sprP2);
+            });
+        }
+
+        // TIE toca P1
+        if (this.numJugadores===1) {
+            this.physics.add.overlap(this.tie, this.sprP1, (t, spr) => {
+                if(this.estadoP1.invulnerable||this.estadoP1.muerto||this.juegoTerminado) return;
+                this._dañarJugador(this.estadoP1, this.sprP1);
+                this.tie.setVelocityY(-180);
+            });
+        }
+    }
+
+    _dañarJugador(estado, sprite) {
+        if (estado.invulnerable || estado.muerto || this.juegoTerminado) return;
+
+        estado.vida = Math.max(0, estado.vida - 1);
+        
+        // Reproducir sonido de impacto de forma segura
+        try { SFX.impact(); } catch(e) {}
+        
+        if(this.cameras && this.cameras.main) {
+            this.cameras.main.shake(160,0.014);
+        }
+
+        const esP1 = (estado===this.estadoP1);
+        if(esP1 && this.gfxVidaP1) {
+            this._drawHPBar(this.gfxVidaP1, estado.vida, estado.maxVida, 65, 12);
+        } else if(!esP1 && this.gfxVidaP2) {
+            this._drawHPBar(this.gfxVidaP2, estado.vida, estado.maxVida, 65, 34);
+        }
+
+        if (estado.vida <= 0) {
+            this._matarJugador(estado, sprite);
+            return;
+        }
+
+        estado.invulnerable = true;
+        if(sprite && sprite.active) {
+            this.tweens.add({
+                targets: sprite, alpha:0.15, yoyo:true, repeat:9, duration:110,
+                onComplete: () => {
+                    if(sprite && sprite.active) sprite.setAlpha(1);
+                    estado.invulnerable = false;
+                    if(this.txtInvul) this.txtInvul.setText('');
+                }
+            });
+        }
+        if(this.txtInvul) this.txtInvul.setText('¡ESCUDOS DAÑADOS!');
+
+        try {
+            const flash = this.add.rectangle(400,300,800,600,0xff0000,0.22).setDepth(50);
+            this.time.delayedCall(110,()=>{ if(flash) flash.destroy(); });
+        } catch(e) {}
+    }
+
+    _matarJugador(estado, sprite) {
+        estado.muerto = true;
+        this._explotar(sprite.x, sprite.y, true);
+        try { SFX.explosion(); } catch(e) {}
+        
+        if(sprite) {
+            sprite.setVisible(false);
+            if(sprite.body) sprite.body.enable = false;
+        }
+
+        const p2Muerta = this.numJugadores===1 || this.estadoP2.muerto;
+        if (this.estadoP1.muerto && p2Muerta && !this.juegoTerminado) {
+            this.time.delayedCall(900, ()=> this._finJuego(false));
+        }
+    }
+
+    _dañarTie() {
+        if (!this.tie || !this.tie.active || this.juegoTerminado) return;
+        this.tieVidas = Math.max(0, this.tieVidas - 1);
+        try { SFX.impact(); } catch(e) {}
+        
+        if(this.cameras && this.cameras.main) {
+            this.cameras.main.shake(80,0.009);
+        }
+        
+        if(this.tie && this.tie.active) {
+            this.tweens.add({
+                targets:this.tie, alpha:0.25, yoyo:true, repeat:3, duration:70,
+                onComplete:()=>{ if(this.tie && this.tie.active) this.tie.setAlpha(1); }
+            });
+        }
+        
+        if (this.txtTieHP) {
+            this.txtTieHP.setText('●'.repeat(this.tieVidas)+'○'.repeat(5-this.tieVidas));
+        }
+        
+        if (this.tieVidas<=0) this._destruirTie();
+    }
+
+    _destruirTie() {
+        if(!this.tie || !this.tie.active) return;
+        this._explotar(this.tie.x, this.tie.y, true);
+        try { SFX.explosion(); } catch(e) {}
+        this.tie.setVisible(false);
+        if(this.tie.body) this.tie.body.enable=false;
+        this.time.delayedCall(700,()=>this._finJuego(true));
+    }
+
+    _spawnAst() {
+        if (this.juegoTerminado || this.faseEstrella) return;
+        const x=Phaser.Math.Between(32,768);
+        const ast=this.asteroides.create(x,-50,'asteroide');
+        ast.setVelocityY(Phaser.Math.Between(170,370));
+        ast.setAngularVelocity(Phaser.Math.Between(-80,80));
+        ast.setCircle(18,4,4);
+        ast.setDepth(3);
+    }
+
+    _disparar(esP1, sprite, grupo) {
+        if (this.juegoTerminado || !sprite || !sprite.active) return;
+        const ahora=this.time.now;
+        const cd=esP1?'cooldownP1':'cooldownP2';
+        if (ahora-this[cd]<270) return;
+        this[cd]=ahora;
+
+        const tk=esP1?'laser_p1':'laser_p2';
+        const laser=grupo.create(sprite.x, sprite.y-32, tk);
+        if(!laser) return;
+        laser.setVelocityY(-720).setDepth(5);
+        if(laser.body) laser.body.setSize(4,20);
+        try { SFX.laser(); } catch(e) {}
+        this.time.delayedCall(680,()=>{ if(laser&&laser.active) laser.destroy(); });
+    }
+
+    _tieShoot() {
+        if (this.juegoTerminado || this.faseEstrella || !this.tie || !this.tie.active) return;
+
+        let objetivo=null;
+        const candidatos=[];
+        if(!this.estadoP1.muerto && this.sprP1 && this.sprP1.active) candidatos.push(this.sprP1);
+        if(this.numJugadores===2 && !this.estadoP2.muerto && this.sprP2 && this.sprP2.active) candidatos.push(this.sprP2);
+        if(candidatos.length===0) return;
+        if(candidatos.length===1) { objetivo=candidatos[0]; }
+        else {
+            const d0=Phaser.Math.Distance.Between(this.tie.x,this.tie.y,candidatos[0].x,candidatos[0].y);
+            const d1=Phaser.Math.Distance.Between(this.tie.x,this.tie.y,candidatos[1].x,candidatos[1].y);
+            objetivo=d0<d1?candidatos[0]:candidatos[1];
+        }
+
+        const laser=this.lasersTie.create(this.tie.x, this.tie.y+28,'laser_tie');
+        if(!laser) return;
+        laser.setDepth(5);
+        if(laser.body) laser.body.setSize(4,20);
+        const ang=Phaser.Math.Angle.Between(this.tie.x,this.tie.y,objetivo.x,objetivo.y);
+        laser.setVelocity(Math.cos(ang)*490, Math.sin(ang)*490);
+        this.time.delayedCall(1300,()=>{ if(laser&&laser.active) laser.destroy(); });
+    }
+
+    _explotar(x, y, grande=false) {
+        const sc=grande?2:1;
+        for(let i=0;i<8;i++){
+            this.time.delayedCall(i*55,()=>{
+                if(this.scene && this.scene.isActive('Game')) {
+                    const img=this.add.image(x,y,`exp_${i}`).setScale(sc).setDepth(16);
+                    this.time.delayedCall(130,()=>{ if(img) img.destroy(); });
+                }
+            });
+        }
+    }
+
+    _moverTie() {
+        if (this.juegoTerminado||!this.tie||!this.tie.active||!this.tie.body||!this.tie.body.enable) return;
+
+        let objX=this.sprP1.x;
+        if(this.numJugadores===2 && this.sprP2 && !this.estadoP2.muerto && this.sprP2.active) {
+            objX=(!this.estadoP1.muerto)
+                ? (this.sprP1.x+this.sprP2.x)/2
+                : this.sprP2.x;
+        }
+        if(this.estadoP1.muerto && this.numJugadores===2 && this.sprP2 && !this.estadoP2.muerto && this.sprP2.active) {
+            objX=this.sprP2.x;
+        }
+
+        const dx=objX-this.tie.x;
+        this.tie.setVelocityX(Phaser.Math.Clamp(dx*2.2,-210,210));
+
+        if(this.numJugadores===1){
+            const dy=this.sprP1.y-this.tie.y;
+            this.tie.setVelocityY(Phaser.Math.Clamp(dy*0.4-70,-100,55));
+        } else {
+            const t=this.time.now/1000;
+            this.tie.setVelocityY(Math.sin(t*1.4)*95);
+        }
+    }
+
+    _activarEstrella() {
+        if(this.estrellaMuerteActiva) return;
+        this.estrellaMuerteActiva=true;
+        this.faseEstrella=true;
+        if(this.timerAst) this.timerAst.remove();
+        if(this.timerTie) this.timerTie.remove();
+
+        if(this.tie && this.tie.active) {
+            this.tweens.add({targets:this.tie,x:-120,duration:2200,ease:'Power2.In',
+                onComplete:()=>{ if(this.tie && this.tie.body) this.tie.body.enable=false; }
+            });
+        }
+
+        this._mostrarMsg('¡ESTRELLA DE LA MUERTE\nEN RANGO!','#ff4444',2500);
+
+        this.time.delayedCall(2800,()=>{
+            if(!this.scene || !this.scene.isActive('Game')) return;
+            this.tweens.add({targets:this.deathStar, y:155, alpha:1,
+                duration:2800, ease:'Sine.InOut',
+                onComplete:()=>this._batallaFinal()
+            });
+        });
+    }
+
+    _batallaFinal() {
+        if(!this.scene || !this.scene.isActive('Game')) return;
+        this._mostrarMsg('¡DESTRUYE EL SUPERLASER!\nDispara al punto débil','#FFE81F',3000);
+
+        this.physics.world.enable(this.deathStar);
+        this.deathStar.body.setSize(56,56).setOffset(16,16).setImmovable(true);
+
+        this.vidaEstrella=this.numJugadores===2?8:5;
+        this.estrellaDestruida = false;
+        this.txtMeta.setText(`ESCUDOS: ${this.vidaEstrella}`);
+
+        this.timerSuper=this.time.addEvent({delay:3200,callback:this._superLaser,callbackScope:this,loop:true});
+
+        this.physics.add.overlap(this.lasersP1, this.deathStar,(laser)=>{
+            if(!laser.active || this.estrellaDestruida || this.juegoTerminado) return;
+            laser.destroy(); 
+            this._golpearEstrella();
+        });
+        
+        if(this.sprP2) {
+            this.physics.add.overlap(this.lasersP2, this.deathStar,(laser)=>{
+                if(!laser.active || this.estrellaDestruida || this.juegoTerminado) return;
+                laser.destroy(); 
+                this._golpearEstrella();
+            });
+        }
+    }
+
+    _golpearEstrella() {
+        if(this.vidaEstrella<=0 || this.estrellaDestruida || this.juegoTerminado) return;
+        
+        this.vidaEstrella--;
+        if(this.cameras && this.cameras.main) {
+            this.cameras.main.shake(90,0.01);
+        }
+        try { SFX.impact(); } catch(e) {}
+        
+        if(this.deathStar && this.deathStar.active) {
+            this.deathStar.setTint(0xff4400);
+            this.time.delayedCall(200,()=>{ 
+                if(this.deathStar && this.deathStar.active) this.deathStar.clearTint(); 
+            });
+        }
+        
+        this.txtMeta.setText(`ESCUDOS: ${this.vidaEstrella}`);
+        
+        if(this.vidaEstrella<=0){
+            this.estrellaDestruida = true;
+            if(this.timerSuper) this.timerSuper.remove();
+            
+            if(this.deathStar && this.deathStar.active) {
+                this._explotar(this.deathStar.x, this.deathStar.y, true);
+                this.time.delayedCall(350,()=>{
+                    if(this.deathStar && this.deathStar.active) {
+                        this._explotar(this.deathStar.x+25, this.deathStar.y-20, true);
+                    }
+                });
+            }
+            
+            try { SFX.explosion(); } catch(e) {}
+            this.time.delayedCall(600,()=>{ try { SFX.victory(); } catch(e) {} });
+            this.time.delayedCall(1400,()=>this._finJuego(true));
+        }
+    }
+
+    _superLaser() {
+        if(this.juegoTerminado || this.estrellaDestruida) return;
+        
+        let obj=null;
+        if(!this.estadoP1.muerto && this.sprP1 && this.sprP1.active) obj = this.sprP1;
+        else if(this.sprP2 && !this.estadoP2.muerto && this.sprP2.active) obj = this.sprP2;
+        
+        if(!obj || !this.deathStar || !this.deathStar.active) return;
+        
+        const laser=this.lasersTie.create(this.deathStar.x, this.deathStar.y+50,'laser_tie');
+        if(!laser) return;
+        laser.setScale(3,5).setDepth(10);
+        if(laser.body) laser.body.setSize(12,20);
+        const ang=Phaser.Math.Angle.Between(this.deathStar.x,this.deathStar.y,obj.x,obj.y);
+        laser.setVelocity(Math.cos(ang)*380, Math.sin(ang)*380);
+        
+        if(this.cameras && this.cameras.main) {
+            this.cameras.main.flash(90,70,0,0,false);
+        }
+        
+        this.time.delayedCall(1600,()=>{ if(laser&&laser.active) laser.destroy(); });
+    }
+
+    _finJuego(victoria) {
+        if(this._finLlamado) return;
+        this._finLlamado=true;
+        this.juegoTerminado=true;
+
+        if(this.timerAst)   this.timerAst.remove();
+        if(this.timerTie)   this.timerTie.remove();
+        if(this.timerSuper) this.timerSuper.remove();
+
+        SFX.stopMusic();
+
+        const delay=victoria?1600:1000;
+        this.time.delayedCall(delay,()=>{
+            if(victoria) {
+                this.scene.start('Victory',{puntuacion:this.puntuacion,modos:this.numJugadores});
+            } else {
+                this.scene.start('GameOver',{puntuacion:this.puntuacion,modos:this.numJugadores});
+            }
+        });
+    }
+
+    _mostrarMsg(texto,color,duracion) {
+        if(!this.txtGrande) return;
+        this.txtGrande.setText(texto).setFill(color).setAlpha(1).setVisible(true);
+        this.tweens.add({targets:this.txtGrande,alpha:0,duration:duracion,
+            onComplete:()=>{ if(this.txtGrande){ this.txtGrande.setVisible(false).setAlpha(1); } }
+        });
+    }
+
+    update(time) {
+        if(this.juegoTerminado) return;
+
+        this.fondo.tilePositionY -= 2.2;
+        this.puntuacion++;
+        if(this.txtDist) this.txtDist.setText(`DIST: ${this.puntuacion}m`);
+
+        if(!this.estrellaMuerteActiva && this.puntuacion>=this.distanciaDeathStar) {
+            this._activarEstrella();
+        }
+
+        if(!this.estadoP1.muerto && this.sprP1 && this.sprP1.active){
+            this.sprP1.setVelocity(0);
+            if(this.cursores.left.isDown)  this.sprP1.setVelocityX(-285);
+            if(this.cursores.right.isDown) this.sprP1.setVelocityX(285);
+            if(this.cursores.up.isDown)    this.sprP1.setVelocityY(-195);
+            if(this.cursores.down.isDown)  this.sprP1.setVelocityY(195);
+            if(Phaser.Input.Keyboard.JustDown(this.teclaZ)) {
+                this._disparar(true, this.sprP1, this.lasersP1);
+            }
+        }
+
+        if(this.numJugadores===2 && this.sprP2 && !this.estadoP2.muerto && this.sprP2.active){
+            this.sprP2.setVelocity(0);
+            if(this.teclasP2.left.isDown)  this.sprP2.setVelocityX(-285);
+            if(this.teclasP2.right.isDown) this.sprP2.setVelocityX(285);
+            if(this.teclasP2.up.isDown)    this.sprP2.setVelocityY(-195);
+            if(this.teclasP2.down.isDown)  this.sprP2.setVelocityY(195);
+            if(Phaser.Input.Keyboard.JustDown(this.teclasP2.fire)) {
+                this._disparar(false, this.sprP2, this.lasersP2);
+            }
+        }
+
+        if(!this.faseEstrella) this._moverTie();
+
+        [this.lasersP1,this.lasersP2,this.lasersTie,this.asteroides].forEach(g=>{
+            if(g && g.children) {
+                g.children.each(obj=>{
+                    if(obj && obj.active && (obj.y>660||obj.y<-90||obj.x<-60||obj.x>870)) obj.destroy();
+                });
+            }
+        });
+    }
+}
+
+// ─── GAME OVER SCENE (sin cambios) ──────────────────────────
+class GameOverScene extends Phaser.Scene {
+    constructor() { super('GameOver'); }
+    init(d) { this.puntuacion=d.puntuacion||0; this.modos=d.modos||1; }
+
+    create() {
+        const W=800,H=600;
+        this.fondo=this.add.tileSprite(W/2,H/2,W,H,'espacio');
+        this.add.rectangle(W/2,H/2,W,H,0x330000,0.55);
+
+        const tie=this.add.image(W/2,175,'tie').setScale(3.2);
+        this.tweens.add({targets:tie,y:195,yoyo:true,repeat:-1,duration:2000,ease:'Sine.InOut'});
+
+        const TS={fontFamily:'"Courier New",monospace',stroke:'#000',strokeThickness:4};
+        this.add.text(W/2,280,'GAME OVER',{...TS,fontSize:'54px',fill:'#ff2222'}).setOrigin(0.5);
+        this.add.text(W/2,348,`Distancia: ${this.puntuacion}m`,{...TS,fontSize:'20px',fill:'#ffffff'}).setOrigin(0.5);
+        this.add.text(W/2,380,'El Imperio ha ganado esta vez...',{...TS,fontSize:'15px',fill:'#ff9999'}).setOrigin(0.5);
+
+        const btn1=this.add.text(W/2,452,'[ REINTENTAR ]',{...TS,fontSize:'22px',fill:'#FFE81F'}).setOrigin(0.5).setInteractive({useHandCursor:true});
+        const btn2=this.add.text(W/2,500,'[ MENÚ PRINCIPAL ]',{...TS,fontSize:'17px',fill:'#aaddff'}).setOrigin(0.5).setInteractive({useHandCursor:true});
+        this.tweens.add({targets:btn1,alpha:0.35,yoyo:true,repeat:-1,duration:680});
+
+        const retry=()=>{ SFX.stopMusic(); this.scene.start('Game',{modos:this.modos}); };
+        const menu =()=>this.scene.start('Menu');
+
+        btn1.on('pointerdown',retry);
+        btn2.on('pointerdown',menu);
+        this.input.keyboard.on('keydown-SPACE',retry);
+        this.input.keyboard.on('keydown-ENTER',retry);
+        this.input.keyboard.on('keydown-ESC',menu);
+    }
+
+    update() { this.fondo.tilePositionY-=0.9; }
+}
+
+// ─── VICTORY SCENE (sin cambios) ────────────────────────────
+class VictoryScene extends Phaser.Scene {
+    constructor() { super('Victory'); }
+    init(d) { this.puntuacion=d.puntuacion||0; this.modos=d.modos||1; }
+
+    create() {
+        const W=800,H=600;
+        this.fondo=this.add.tileSprite(W/2,H/2,W,H,'espacio');
+
+        for(let i=0;i<10;i++){
+            const s=this.add.circle(Phaser.Math.Between(50,750),Phaser.Math.Between(50,550),Phaser.Math.Between(3,9),0xFFE81F,0.85);
+            this.tweens.add({targets:s,alpha:0,scale:3,duration:Phaser.Math.Between(700,1800),repeat:-1,delay:i*180});
+        }
+
+        const xw=this.add.image(W/2,195,'xwing').setScale(2.6);
+        this.tweens.add({targets:xw,x:W/2+25,y:185,yoyo:true,repeat:-1,duration:1500,ease:'Sine.InOut'});
+
+        const TS={fontFamily:'"Courier New",monospace',stroke:'#8B6914',strokeThickness:4};
+        this.add.text(W/2,278,'¡VICTORIA!',{...TS,fontSize:'56px',fill:'#FFE81F'}).setOrigin(0.5);
+        this.add.text(W/2,342,'¡La Estrella de la Muerte ha sido destruida!',{...TS,fontSize:'15px',fill:'#ffffff',stroke:'#000'}).setOrigin(0.5);
+        this.add.text(W/2,372,`Puntuación: ${this.puntuacion}m`,{...TS,fontSize:'20px',fill:'#FFE81F',stroke:'#000'}).setOrigin(0.5);
+
+        const stars=this.puntuacion>3500?'★★★★★':this.puntuacion>2000?'★★★★☆':this.puntuacion>800?'★★★☆☆':'★★☆☆☆';
+        this.add.text(W/2,408,stars,{fontSize:'28px',fill:'#FFE81F'}).setOrigin(0.5);
+
+        const btn1=this.add.text(W/2,462,'[ JUGAR DE NUEVO ]',{fontFamily:'"Courier New",monospace',fontSize:'22px',fill:'#FFE81F',stroke:'#000',strokeThickness:3}).setOrigin(0.5).setInteractive({useHandCursor:true});
+        const btn2=this.add.text(W/2,508,'[ MENÚ PRINCIPAL ]',{fontFamily:'"Courier New",monospace',fontSize:'17px',fill:'#aaddff',stroke:'#000',strokeThickness:2}).setOrigin(0.5).setInteractive({useHandCursor:true});
+        this.tweens.add({targets:btn1,alpha:0.35,yoyo:true,repeat:-1,duration:680});
+
+        const retry=()=>{ SFX.stopMusic(); this.scene.start('Game',{modos:this.modos}); };
+        btn1.on('pointerdown',retry);
+        btn2.on('pointerdown',()=>this.scene.start('Menu'));
+        this.input.keyboard.on('keydown-SPACE',retry);
+        this.input.keyboard.on('keydown-ESC',()=>this.scene.start('Menu'));
+
+        SFX.victory();
+    }
+
+    update() { this.fondo.tilePositionY-=1.2; }
+}
+
+// ─── PHASER CONFIG ──────────────────────────────────────────
+const config = {
+    type: Phaser.AUTO,
+    width: 800,
+    height: 600,
+    backgroundColor: '#000000',
+    physics: {
+        default: 'arcade',
+        arcade: { gravity:{y:0}, debug:false }
+    },
+    scene: [BootScene, MenuScene, GameScene, GameOverScene, VictoryScene]
+};
+
+new Phaser.Game(config);
+</script>
+</body>
+</html>
